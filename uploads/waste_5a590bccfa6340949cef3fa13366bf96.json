@@ -1,0 +1,62 @@
+{
+  "detected": true,
+  "total_count": 4,
+  "top_prediction": {
+    "class_id": 0,
+    "class_name": "플라스틱",
+    "confidence": 0.9371,
+    "box": {
+      "xmin": 1006.66,
+      "ymin": 540.6,
+      "xmax": 1589.99,
+      "ymax": 1075.4
+    }
+  },
+  "predictions": [
+    {
+      "class_id": 0,
+      "class_name": "플라스틱",
+      "confidence": 0.9371,
+      "box": {
+        "xmin": 1006.66,
+        "ymin": 540.6,
+        "xmax": 1589.99,
+        "ymax": 1075.4
+      }
+    },
+    {
+      "class_id": 0,
+      "class_name": "플라스틱",
+      "confidence": 0.8886,
+      "box": {
+        "xmin": 913.86,
+        "ymin": 937.9,
+        "xmax": 1808.98,
+        "ymax": 2803.21
+      }
+    },
+    {
+      "class_id": 0,
+      "class_name": "플라스틱",
+      "confidence": 0.5256,
+      "box": {
+        "xmin": 1707.22,
+        "ymin": 986.94,
+        "xmax": 3056.9,
+        "ymax": 3370.9
+      }
+    },
+    {
+      "class_id": 2,
+      "class_name": "종이",
+      "confidence": 0.3925,
+      "box": {
+        "xmin": 2683.45,
+        "ymin": 3735.26,
+        "xmax": 3059.5,
+        "ymax": 4078.11
+      }
+    }
+  ],
+  "annotated_filename": "waste_5a590bccfa6340949cef3fa13366bf96_annotated.jpg"
+}

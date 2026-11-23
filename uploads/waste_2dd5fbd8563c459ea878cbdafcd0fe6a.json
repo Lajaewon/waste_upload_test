@@ -1,0 +1,29 @@
+{
+  "detected": true,
+  "total_count": 1,
+  "top_prediction": {
+    "class_id": 0,
+    "class_name": "플라스틱",
+    "confidence": 0.4088,
+    "box": {
+      "xmin": 0.0,
+      "ymin": 5.62,
+      "xmax": 539.07,
+      "ymax": 1141.08
+    }
+  },
+  "predictions": [
+    {
+      "class_id": 0,
+      "class_name": "플라스틱",
+      "confidence": 0.4088,
+      "box": {
+        "xmin": 0.0,
+        "ymin": 5.62,
+        "xmax": 539.07,
+        "ymax": 1141.08
+      }
+    }
+  ],
+  "annotated_filename": "waste_2dd5fbd8563c459ea878cbdafcd0fe6a_annotated.jpg"
+}

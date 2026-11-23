@@ -1,0 +1,73 @@
+{
+  "detected": true,
+  "total_count": 5,
+  "top_prediction": {
+    "class_id": 2,
+    "class_name": "종이",
+    "confidence": 0.8462,
+    "box": {
+      "xmin": 0.0,
+      "ymin": 1.24,
+      "xmax": 1931.21,
+      "ymax": 1169.67
+    }
+  },
+  "predictions": [
+    {
+      "class_id": 2,
+      "class_name": "종이",
+      "confidence": 0.8462,
+      "box": {
+        "xmin": 0.0,
+        "ymin": 1.24,
+        "xmax": 1931.21,
+        "ymax": 1169.67
+      }
+    },
+    {
+      "class_id": 2,
+      "class_name": "종이",
+      "confidence": 0.8174,
+      "box": {
+        "xmin": 0.86,
+        "ymin": 816.7,
+        "xmax": 2029.63,
+        "ymax": 2194.58
+      }
+    },
+    {
+      "class_id": 2,
+      "class_name": "종이",
+      "confidence": 0.4279,
+      "box": {
+        "xmin": 1842.03,
+        "ymin": 0.0,
+        "xmax": 3058.19,
+        "ymax": 1254.82
+      }
+    },
+    {
+      "class_id": 1,
+      "class_name": "캔",
+      "confidence": 0.3035,
+      "box": {
+        "xmin": 1268.69,
+        "ymin": 728.66,
+        "xmax": 3060.0,
+        "ymax": 3118.19
+      }
+    },
+    {
+      "class_id": 0,
+      "class_name": "플라스틱",
+      "confidence": 0.2785,
+      "box": {
+        "xmin": 2180.98,
+        "ymin": 3234.37,
+        "xmax": 3054.12,
+        "ymax": 4080.0
+      }
+    }
+  ],
+  "annotated_filename": "waste_ada9950aed98461aa6ea28e959853924_annotated.jpg"
+}

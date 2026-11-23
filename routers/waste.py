@@ -1,11 +1,13 @@
 """
 routers/waste.py
 ----------------
-쓰레기 이미지 업로드, YOLO 판별, 박스 이미지 다운로드 등
-'쓰레기 관련 API'들을 전담하는 라우터 모듈입니다.
+쓰레기 이미지 업로드, YOLO 판별, 박스 이미지 다운로드,
+그리고 Android-FastAPI 간 객체별 사용자 응답 수신 및 분리배출 가이드 통신 API를
+전담하는 라우터 모듈입니다.
 """
 
 from pathlib import Path
+from typing import List, Optional
 from uuid import uuid4
 import json
 import logging
@@ -13,6 +15,7 @@ import mimetypes
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 # YOLO 추론 전담 서비스 모듈 import
 from yolo_service import predict_waste
@@ -39,6 +42,52 @@ ALLOWED_EXTENSIONS = {
     ".png",
     ".webp"
 }
+
+
+# ==========================================
+# Pydantic 요청 및 응답 데이터 모델
+# ==========================================
+class WasteGuideObjectRequest(BaseModel):
+    """개별 객체에 대한 사용자 상태 응답 모델"""
+    prediction_index: int = Field(
+        ...,
+        ge=0,
+        description="YOLO predictions 배열의 인덱스 (0 이상의 정수)"
+    )
+    is_contaminated: bool = Field(
+        ...,
+        description="음식물 및 이물질 오염 여부 (Boolean)"
+    )
+    has_remaining_contents: bool = Field(
+        ...,
+        description="내용물 잔여 여부 (Boolean)"
+    )
+
+
+class WasteGuideRequest(BaseModel):
+    """분리배출 가이드 생성/통신 요청 스키마 (객체별 배열 방식)"""
+    filename: str = Field(
+        ...,
+        description="기존 /api/upload 에서 서버가 반환한 원본 이미지 파일명 (예: waste_abc123.jpg)"
+    )
+    objects: List[WasteGuideObjectRequest] = Field(
+        ...,
+        description="탐지된 각 객체별 사용자 상태 응답 목록"
+    )
+    region: Optional[str] = Field(
+        None,
+        description="사용자의 현재 지역 정보 (예: 목포시, 미연동 시 null)"
+    )
+
+
+class WasteGuideResponse(BaseModel):
+    """분리배출 가이드 생성/통신 응답 스키마 (Android WasteGuideResponse.kt와 호환)"""
+    success: bool = Field(..., description="처리 성공 여부")
+    waste_type: str = Field(..., description="검출된 폐기물 종류 목록 (중복 제거)")
+    guide_title: Optional[str] = Field(None, description="분리배출 안내 제목 (LLM 연동 전: null)")
+    steps: List[str] = Field(default_factory=list, description="단계별 분리배출 방법 목록 (LLM 연동 전: [])")
+    cautions: List[str] = Field(default_factory=list, description="폐기물 상태에 따른 주의사항 목록 (LLM 연동 전: [])")
+    message: str = Field(..., description="처리 상태 및 안내 메시지")
 
 
 # ==========================================
@@ -112,7 +161,7 @@ async def upload_and_detect_waste(
             if prediction_result.get("detected"):
                 top = prediction_result["top_prediction"]
                 logger.info("=" * 50)
-                logger.info(f"🎯 [AI 쓰레기 판별 완료]")
+                logger.info("🎯 [AI 쓰레기 판별 완료]")
                 logger.info(f"   - 원본 파일명 : {saved_filename}")
                 logger.info(f"   - 박스 파일명 : {annotated_filename}")
                 logger.info(f"   - 최우선 분류 : {top['class_name']} ({top['confidence'] * 100:.1f}%)")
@@ -239,4 +288,167 @@ async def get_annotated_image(filename: str):
         path=image_path,
         media_type=media_type,
         filename=filename
+    )
+
+
+# ==========================================
+# 4. Android - FastAPI 객체별 사용자 응답 수신 및 분리배출 가이드 통신 API
+# ==========================================
+@router.post("/guide", response_model=WasteGuideResponse)
+async def process_waste_guide(
+    request: WasteGuideRequest
+):
+    """
+    Android에서 전달한 객체별 사용자 응답(오염 여부, 내용물 잔여 여부, 지역)을 수신하고,
+    기존 YOLO 분석 결과(predictions 배열)와 1:1로 매핑 및 검증한 뒤 성공 응답을 반환합니다.
+    (현재는 통신 검증 단계로, 실제 LLM은 호출하지 않습니다)
+
+    - 422: 요청 데이터 형식 불일치 (Pydantic 자동 처리)
+    - 400: 파일명 경로 조작 시도, YOLO 미탐지, 객체 수 불일치, 중복/범위초과 인덱스 등
+    - 404: 원본 이미지 파일 또는 YOLO 분석 JSON이 존재하지 않는 경우
+    - 200: 정상 수신 및 객체별 데이터 연결 완료
+    """
+    filename = request.filename.strip()
+
+    # 1. 파일명 경로 조작(Path Traversal) 방지 검증
+    if Path(filename).name != filename:
+        raise HTTPException(
+            status_code=400,
+            detail="잘못된 파일명 형식입니다."
+        )
+
+    # 2. uploads 디렉터리 내 실제 원본 이미지 파일 존재 여부 확인
+    image_path = (UPLOAD_DIR / filename).resolve()
+    if image_path.parent != UPLOAD_DIR.resolve():
+        raise HTTPException(
+            status_code=400,
+            detail="잘못된 파일 경로입니다."
+        )
+
+    if not image_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail=f"서버 uploads 디렉터리에 해당 이미지 파일이 존재하지 않습니다: {filename}"
+        )
+
+    # 3. 동일한 파일명에 대응하는 YOLO 분석 결과 JSON 파일 확인 (.jpg -> .json)
+    json_path = image_path.with_suffix(".json")
+    if not json_path.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail=f"해당 이미지에 대응하는 YOLO 분석 결과 JSON 파일이 존재하지 않습니다: {json_path.name}"
+        )
+
+    # 4. 기존 YOLO 분석 결과 JSON 읽기 및 검증
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            yolo_data = json.load(f)
+    except Exception as e:
+        logger.error(f"YOLO 분석 JSON 파일 읽기 실패 ({json_path.name}): {e}")
+        raise HTTPException(
+            status_code=500,
+            detail="YOLO 분석 결과 파일을 읽는 도중 오류가 발생했습니다."
+        ) from e
+
+    # YOLO 객체 미탐지 또는 predictions 배열 누락 상황 검증
+    yolo_predictions = yolo_data.get("predictions", [])
+    if not yolo_data.get("detected") or not yolo_predictions:
+        logger.warning(f"YOLO 객체 미탐지 이미지에 대한 가이드 요청 차단: {filename}")
+        raise HTTPException(
+            status_code=400,
+            detail="YOLO 모델에서 탐지된 폐기물 객체가 없습니다. 사진을 다시 촬영해 주세요."
+        )
+
+    detected_count = len(yolo_predictions)
+    user_objects = request.objects
+    user_count = len(user_objects)
+
+    # 5. 객체별 데이터 검증 (객체 수, 인덱스 중복, 유효 범위, 누락 여부)
+    if user_count != detected_count:
+        logger.warning(f"객체 수 불일치: YOLO 탐지={detected_count}개, 사용자 응답={user_count}개 (파일: {filename})")
+        raise HTTPException(
+            status_code=400,
+            detail=f"YOLO 탐지 객체 수와 사용자 응답 객체 수가 일치하지 않습니다. (탐지: {detected_count}개, 응답: {user_count}개)"
+        )
+
+    seen_indices = set()
+    duplicate_indices = set()
+    invalid_indices = []
+
+    for obj in user_objects:
+        idx = obj.prediction_index
+        if idx < 0 or idx >= detected_count:
+            invalid_indices.append(idx)
+        if idx in seen_indices:
+            duplicate_indices.add(idx)
+        seen_indices.add(idx)
+
+    if duplicate_indices:
+        logger.warning(f"중복된 prediction_index 감지: {sorted(list(duplicate_indices))} (파일: {filename})")
+        raise HTTPException(
+            status_code=400,
+            detail=f"중복된 객체 인덱스(prediction_index)가 존재합니다: {sorted(list(duplicate_indices))}"
+        )
+
+    if invalid_indices:
+        logger.warning(f"범위를 벗어난 prediction_index 감지: {invalid_indices} (파일: {filename})")
+        raise HTTPException(
+            status_code=400,
+            detail=f"존재하지 않는 객체 인덱스입니다: {invalid_indices} (유효 인덱스 범위: 0 ~ {detected_count - 1})"
+        )
+
+    missing_indices = set(range(detected_count)) - seen_indices
+    if missing_indices:
+        logger.warning(f"응답이 누락된 prediction_index: {sorted(list(missing_indices))} (파일: {filename})")
+        raise HTTPException(
+            status_code=400,
+            detail=f"사용자 응답이 누락된 객체 인덱스가 있습니다: {sorted(list(missing_indices))}"
+        )
+
+    # 인덱스 기준 빠른 조회를 위한 매핑 딕셔너리 생성
+    user_obj_map = {obj.prediction_index: obj for obj in user_objects}
+
+    # 6. 객체별 연결 및 상세 로그 출력
+    log_lines = [
+        "",
+        "[객체별 사용자 상태 응답 수신]",
+        "",
+        f"원본 이미지: {filename}",
+        f"YOLO 탐지 객체 수: {detected_count}",
+        f"사용자 응답 객체 수: {user_count}",
+        ""
+    ]
+
+    for idx in range(detected_count):
+        yolo_item = yolo_predictions[idx]
+        user_item = user_obj_map[idx]
+        class_name = yolo_item.get("class_name", "미분류")
+        confidence = float(yolo_item.get("confidence", 0.0)) * 100
+
+        log_lines.extend([
+            f"객체 인덱스: {idx}",
+            f"폐기물 종류: {class_name}",
+            f"AI 신뢰도: {confidence:.1f}%",
+            f"오염 여부: {user_item.is_contaminated}",
+            f"내용물 잔여 여부: {user_item.has_remaining_contents}",
+            ""
+        ])
+
+    log_lines.append("전체 객체별 사용자 응답 연결 완료")
+    logger.info("\n".join(log_lines))
+
+    # 7. 검출된 폐기물 종류 목록 중복 없이 추출 (순서 보존)
+    unique_waste_types = list(dict.fromkeys(
+        p.get("class_name") for p in yolo_predictions if p.get("class_name")
+    ))
+    waste_type_str = ", ".join(unique_waste_types) if unique_waste_types else "기타 폐기물"
+
+    # 8. 통신 테스트용 응답 반환 (Android WasteGuideResponse.kt 호환)
+    return WasteGuideResponse(
+        success=True,
+        waste_type=waste_type_str,
+        guide_title=None,
+        steps=[],
+        cautions=[],
+        message="객체별 사용자 상태 응답이 정상적으로 수신되었습니다."
     )

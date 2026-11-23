@@ -1,0 +1,51 @@
+{
+  "detected": true,
+  "total_count": 3,
+  "top_prediction": {
+    "class_id": 2,
+    "class_name": "종이",
+    "confidence": 0.8356,
+    "box": {
+      "xmin": 0.0,
+      "ymin": 1618.88,
+      "xmax": 2002.8,
+      "ymax": 3241.95
+    }
+  },
+  "predictions": [
+    {
+      "class_id": 2,
+      "class_name": "종이",
+      "confidence": 0.8356,
+      "box": {
+        "xmin": 0.0,
+        "ymin": 1618.88,
+        "xmax": 2002.8,
+        "ymax": 3241.95
+      }
+    },
+    {
+      "class_id": 0,
+      "class_name": "플라스틱",
+      "confidence": 0.7773,
+      "box": {
+        "xmin": 0.0,
+        "ymin": 3635.75,
+        "xmax": 600.04,
+        "ymax": 4079.01
+      }
+    },
+    {
+      "class_id": 2,
+      "class_name": "종이",
+      "confidence": 0.3669,
+      "box": {
+        "xmin": 444.46,
+        "ymin": 591.73,
+        "xmax": 2582.64,
+        "ymax": 2286.17
+      }
+    }
+  ],
+  "annotated_filename": "waste_b49573b8689c4141b974db438e6bc2ec_annotated.jpg"
+}
