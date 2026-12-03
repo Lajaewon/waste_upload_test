@@ -13,12 +13,20 @@ import json
 import logging
 import mimetypes
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 # YOLO 추론 전담 서비스 모듈 import
 from yolo_service import predict_waste
+
+# LLM 분리배출 가이드 생성 서비스 및 예외 import
+from llm_service import (
+    generate_multi_object_guide,
+    generate_chat_answer,
+    LLMNotConfiguredError,
+    LLMCallError,
+)
 
 # 로깅 설정
 logger = logging.getLogger("WasteRouter")
@@ -41,6 +49,21 @@ ALLOWED_EXTENSIONS = {
     ".jpeg",
     ".png",
     ".webp"
+}
+
+CHAT_MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10MB
+CHAT_DEFAULT_IMAGE_QUESTION = "사진 속 물건의 분리배출 방법을 알려 주세요."
+CHAT_ALLOWED_MIME_MAP = {
+    "image/jpeg": "image/jpeg",
+    "image/jpg": "image/jpeg",
+    "image/png": "image/png",
+    "image/webp": "image/webp",
+}
+CHAT_ALLOWED_EXTENSIONS = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
 }
 
 
@@ -80,14 +103,27 @@ class WasteGuideRequest(BaseModel):
     )
 
 
+class WasteGuideObjectResponse(BaseModel):
+    """개별 객체별 자연어 분리배출 가이드 응답 모델"""
+    prediction_index: int = Field(..., ge=0, description="YOLO predictions 배열의 인덱스")
+    waste_type: str = Field(..., description="폐기물 분류 명칭 (예: 플라스틱, 유리, 캔)")
+    confidence: float = Field(..., description="AI 모델 판별 신뢰도 (0.0 ~ 1.0)")
+    is_contaminated: bool = Field(..., description="사용자가 확인한 오염 여부")
+    has_remaining_contents: bool = Field(..., description="사용자가 확인한 내용물 잔여 여부")
+    answer: str = Field(..., description="Gemini가 생성한 객체별 맞춤 자연어 분리배출 안내문")
+
+
 class WasteGuideResponse(BaseModel):
-    """분리배출 가이드 생성/통신 응답 스키마 (Android WasteGuideResponse.kt와 호환)"""
+    """분리배출 가이드 전체 응답 스키마 (Android WasteGuideResponse.kt 호환)"""
     success: bool = Field(..., description="처리 성공 여부")
     waste_type: str = Field(..., description="검출된 폐기물 종류 목록 (중복 제거)")
-    guide_title: Optional[str] = Field(None, description="분리배출 안내 제목 (LLM 연동 전: null)")
-    steps: List[str] = Field(default_factory=list, description="단계별 분리배출 방법 목록 (LLM 연동 전: [])")
-    cautions: List[str] = Field(default_factory=list, description="폐기물 상태에 따른 주의사항 목록 (LLM 연동 전: [])")
+    objects: List[WasteGuideObjectResponse] = Field(default_factory=list, description="각 탐지 객체별 분리배출 가이드 목록")
     message: str = Field(..., description="처리 상태 및 안내 메시지")
+
+
+class WasteChatResponse(BaseModel):
+    """Android AI 채팅 탭 응답 스키마"""
+    answer: str = Field(..., description="Gemini가 생성한 한국어 분리배출 안내 답변")
 
 
 # ==========================================
@@ -443,12 +479,165 @@ async def process_waste_guide(
     ))
     waste_type_str = ", ".join(unique_waste_types) if unique_waste_types else "기타 폐기물"
 
-    # 8. 통신 테스트용 응답 반환 (Android WasteGuideResponse.kt 호환)
+    # 8. LLM 호출용 객체 정보 리스트 구성
+    objects_info = []
+    for idx in range(detected_count):
+        yolo_item = yolo_predictions[idx]
+        user_item = user_obj_map[idx]
+        objects_info.append({
+            "prediction_index": idx,
+            "waste_type": yolo_item.get("class_name", "미분류"),
+            "confidence": float(yolo_item.get("confidence", 0.0)),
+            "is_contaminated": user_item.is_contaminated,
+            "has_remaining_contents": user_item.has_remaining_contents,
+        })
+
+    # 9. Google Gemini LLM API 일괄 호출하여 객체별 가이드 생성
+    try:
+        llm_guides = await generate_multi_object_guide(
+            objects_info=objects_info,
+            region=request.region
+        )
+    except LLMNotConfiguredError as e:
+        logger.error(f"LLM 설정 누락 (HTTP 503): {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="서버의 Gemini API 키가 설정되지 않았습니다. .env에 GEMINI_API_KEY를 설정해 주세요."
+        )
+    except LLMCallError as e:
+        logger.error(f"LLM 서비스 호출 실패 (HTTP 502): {e}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"분리배출 가이드 생성 중 AI 서비스 오류가 발생했습니다: {str(e)}"
+        )
+    except Exception as e:
+        logger.error(f"가이드 생성 도중 예상치 못한 오류: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"분리배출 가이드 생성 중 서버 내부 오류가 발생했습니다: {str(e)}"
+        )
+
+    # 10. LLM 가이드 결과와 객체 정보 매핑
+    guide_map = {g["prediction_index"]: g for g in llm_guides}
+    response_objects: List[WasteGuideObjectResponse] = []
+
+    for info in objects_info:
+        idx = info["prediction_index"]
+        g = guide_map.get(idx, {})
+        response_objects.append(
+            WasteGuideObjectResponse(
+                prediction_index=idx,
+                waste_type=info["waste_type"],
+                confidence=round(info["confidence"], 4),
+                is_contaminated=info["is_contaminated"],
+                has_remaining_contents=info["has_remaining_contents"],
+                answer=g.get("answer", "")
+            )
+        )
+
+    # 11. 최종 객체별 분리배출 가이드 응답 반환
     return WasteGuideResponse(
         success=True,
         waste_type=waste_type_str,
-        guide_title=None,
-        steps=[],
-        cautions=[],
-        message="객체별 사용자 상태 응답이 정상적으로 수신되었습니다."
+        objects=response_objects,
+        message=f"총 {len(response_objects)}개 객체에 대한 분리배출 가이드 생성이 완료되었습니다."
     )
+
+
+# ==========================================
+# 5. Android AI 탭 전용 채팅 API (POST /api/chat)
+# ==========================================
+@router.post("/chat", response_model=WasteChatResponse)
+async def chat_with_ai(
+    question: Optional[str] = Form(None),
+    image: Optional[UploadFile] = File(None),
+):
+    """
+    Android AI 탭 전용 채팅 엔드포인트.
+    질문만, 사진만, 질문+사진 모두 허용하며 uploads/ 저장 및 YOLO 추론 없이 Gemini에 직접 질의합니다.
+    """
+    cleaned_question = question.strip() if question is not None else ""
+    image_bytes: Optional[bytes] = None
+    image_mime_type: Optional[str] = None
+
+    if image is not None:
+        chunks: List[bytes] = []
+        total_size = 0
+        try:
+            while True:
+                chunk = await image.read(1024 * 1024)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > CHAT_MAX_IMAGE_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="업로드 가능한 이미지 크기(10MB)를 초과했습니다."
+                    )
+                chunks.append(chunk)
+        finally:
+            await image.close()
+
+        if total_size == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="비어 있는 이미지 파일입니다."
+            )
+
+        raw_content_type = (image.content_type or "").split(";")[0].strip().lower()
+        extension = Path(image.filename or "").suffix.lower()
+
+        if extension and extension not in CHAT_ALLOWED_EXTENSIONS:
+            raise HTTPException(
+                status_code=415,
+                detail="지원하지 않는 이미지 형식입니다. JPEG, PNG, WebP 형식만 지원합니다."
+            )
+
+        if raw_content_type in CHAT_ALLOWED_MIME_MAP:
+            image_mime_type = CHAT_ALLOWED_MIME_MAP[raw_content_type]
+        elif raw_content_type in ("", "application/octet-stream") and extension in CHAT_ALLOWED_EXTENSIONS:
+            image_mime_type = CHAT_ALLOWED_EXTENSIONS[extension]
+        else:
+            raise HTTPException(
+                status_code=415,
+                detail="지원하지 않는 이미지 형식입니다. JPEG, PNG, WebP 형식만 지원합니다."
+            )
+
+        image_bytes = b"".join(chunks)
+
+    if not cleaned_question and image_bytes is None:
+        raise HTTPException(
+            status_code=400,
+            detail="질문 또는 사진 중 하나 이상을 입력해 주세요."
+        )
+
+    effective_question = (
+        cleaned_question if cleaned_question else CHAT_DEFAULT_IMAGE_QUESTION
+    )
+
+    try:
+        answer = await generate_chat_answer(
+            question=effective_question,
+            image_bytes=image_bytes,
+            image_mime_type=image_mime_type,
+        )
+    except LLMNotConfiguredError as e:
+        logger.error(f"AI 채팅 LLM 설정 누락 (HTTP 503): {e}")
+        raise HTTPException(
+            status_code=503,
+            detail="서버의 Gemini API 키가 설정되지 않았습니다. .env에 GEMINI_API_KEY를 설정해 주세요."
+        )
+    except LLMCallError as e:
+        logger.error(f"AI 채팅 LLM 호출 실패 (HTTP 502): {e}")
+        raise HTTPException(
+            status_code=502,
+            detail="AI 답변 생성 중 서비스 오류가 발생했습니다. 잠시 후 다시 시도해 주세요."
+        )
+    except Exception as e:
+        logger.error(f"AI 채팅 처리 중 예상치 못한 오류: {type(e).__name__}")
+        raise HTTPException(
+            status_code=502,
+            detail="AI 답변 생성 중 오류가 발생했습니다."
+        )
+
+    return WasteChatResponse(answer=answer)
